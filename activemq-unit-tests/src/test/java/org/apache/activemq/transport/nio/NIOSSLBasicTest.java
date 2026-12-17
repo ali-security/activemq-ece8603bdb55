@@ -23,6 +23,7 @@ import javax.jms.MessageProducer;
 import javax.jms.Queue;
 import javax.jms.Session;
 import javax.jms.TextMessage;
+import javax.net.ssl.SSLServerSocketFactory;
 
 import junit.framework.TestCase;
 
@@ -84,9 +85,20 @@ public class NIOSSLBasicTest {
     }
 
     @Test
-    @org.junit.Ignore("SEAL: broker enables only RC4/DH_anon suites, which no JDK since 8u60 enables on the client side")
     public void enabledCipherSuites() throws Exception {
-        BrokerService broker = createBroker("nio+ssl", getTransportType() + "://localhost:0?transport.needClientAuth=true&transport.enabledCipherSuites=SSL_RSA_WITH_RC4_128_SHA,SSL_DH_anon_WITH_3DES_EDE_CBC_SHA");
+        SSLServerSocketFactory s = (SSLServerSocketFactory) SSLServerSocketFactory.getDefault();
+        String[] defaultCipherSuites = s.getSupportedCipherSuites();
+        TestCase.assertTrue(defaultCipherSuites.length > 0);
+        // the test keystore holds an RSA key, so pick the first suite it can serve
+        String cipherSuite = null;
+        for (String suite : s.getDefaultCipherSuites()) {
+            if (suite.startsWith("TLS_ECDHE_RSA_") || suite.startsWith("TLS_RSA_")) {
+                cipherSuite = suite;
+                break;
+            }
+        }
+        TestCase.assertNotNull(cipherSuite);
+        BrokerService broker = createBroker("nio+ssl", getTransportType() + "://localhost:0?transport.needClientAuth=true&transport.enabledCipherSuites=" + cipherSuite);
         basicSendReceive("ssl://localhost:" + broker.getConnectorByName("nio+ssl").getConnectUri().getPort());
         stopBroker(broker);
     }
