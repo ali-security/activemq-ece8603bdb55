@@ -1,0 +1,142 @@
+# Seal build for ActiveMQ 5.14.3 (upstream has no GitHub Actions CI; it builds
+# with `mvn clean install` on ASF Jenkins). The release jar MANIFEST says
+# Build-Jdk 1.8.0_112 / Maven 3.3.9, so this workflow uses exactly that toolchain.
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Comma-separated surefire -Dtest selector; empty runs each job's full test set"
+        required: false
+        default: ""
+
+env:
+  MAVEN_VERSION: "3.3.9"
+  MAVEN_OPTS: "-Xmx2g -Duser.name=cshannon"
+  MVN_FLAGS: "-B -V -e -fae -Drat.skip=true -Dfindbugs.skip=true -Dmaven.javadoc.skip=true -Dgpg.skip=true -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false"
+
+jobs:
+  build:
+    name: ${{ matrix.leg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Artifact leg: builds activemq-broker (+ upstream client/openwire-legacy/jaas)
+          # and runs those modules' FULL test suites.
+          - leg: broker
+            modules: activemq-broker
+            tests: ""
+          # activemq-unit-tests holds 1300+ classes (hours); run upstream's own
+          # `-Dactivemq.tests=smoke` include list plus every test class covering a
+          # patched path (including classes the later CVE patches add).
+          - leg: unit-tests
+            modules: activemq-unit-tests
+            tests: "JMSConsumerTest,MBeanTest,BrokerTest,JmsQueueSendReceiveTest,JmsTopicRequestReplyTest,AdvisoryJmxTest,VirtualTopicPubSubTest,RedeliveryPluginTest,AMQ3014Test,AMQ3678Test,AMQ4222Test,AMQ4899Test,ActiveMQDestinationTest,XAConnectionFactoryTest,JDBCStoreOrderTest,KahaDBPersistenceAdapterTest,FailoverUriTest,TransactionRollbackOrderTest,StaticNetworkTest,QueueBrowsingLimitTest,DurableSubscriptionActivationTest,JmsTempDestinationTest,AdvisoryTests,BrokerServiceTest,XARecoveryBrokerTest,SecureDLQTest,AMQ3274Test,ActiveMQMapMessageTest,ActiveMQMessageTest,ActiveMQObjectMessageTest,ActiveMQStreamMessageTest,ActiveMQTextMessageTest,JmxCreateNCTest,DurableSyncNetworkBridgeTest,SimpleSecurityBrokerSystemTest,AutoNIOSslTransportBrokerTest,AutoSslTransportBrokerTest,NIOSSLBasicTest,NIOSSLTransportBrokerTest,SslTransportBrokerTest,DurableSubscriptionUnsubscribeTest,RequestReplyNoAdvisoryNetworkTest,TwoBrokerTempQueueAdvisoryTest,ManagementContextXBeanConfigTest,XBeanSecurityTest,XBeanSecurityWithGuestTest,XBeanSecurityWithGuestNoCredentialsOnlyTest,TwoSecureBrokerRequestReplyTest,ActiveMQMessageFormatExceptionSelectorTest,MarshallingValidationInboundTest,MarshallingValidationJmxBrowseTest,FailedSubscriptionCleanupTest,DurableSyncNetworkBridgeAuthTest,NetworkBridgeNioSslTest,ProxyConnectorNioSslTest,DestinationAdminAuthzTest,TransportConnectionStateValidationTest,RemoveSubscriptionClientIdTest"
+          # Protocol modules whose sources/tests are patched.
+          - leg: protocols
+            modules: activemq-stomp,activemq-mqtt,activemq-amqp
+            tests: "StompTest,StompSslTest,StompNIOSSLTest,StompSslAuthTest,StompAutoSslTest,StompAutoNioSslTest,StompNIOTest,StompAutoTest,StompAutoNioTest,ProtocolConverterTest,MQTTTest,MQTTNIOSSLTest,MQTTSSLTest,MQTTNIOTest,MQTTAutoNioSslTest,MQTTAutoSslTest,MQTTAuthTest,JMSClientSslTest,JMSClientNioPlusSslTest,JMSClientAutoNioPlusSslTest,JMSClientAutoSslTest,JMSClientTest,JMSInteroperabilityTest"
+          # activemq-web and activemq-jdbc-store main sources are patched.
+          - leg: web-jdbc
+            modules: activemq-web,activemq-jdbc-store,activemq-spring
+            tests: "QueueBrowseServletTest,ViewUtilsTest,RemoteJMXBrokerTest,RemoteJMXBrokerFailoverTest,LocalBrokerFacadeTest,DefaultJDBCAdapterDoCreateTablesTest,SpringTest,SpringBrokerFactoryTest,ListenerTest,ParallelXATransactionTest"
+          # TLSv1.3 leg (CVE-2026-39304 / CVE-2026-144427): Zulu 8u112 has no
+          # TLSv1.3, so the testSslHandshakeRenegotiationTlsv13 cases return early
+          # on every other leg. Here the classes are still compiled by 8u112, but
+          # the surefire fork runs on Zulu JDK 11 (-Djvm) so those cases execute.
+          # It always runs this fixed class list (the test-filter input is ignored).
+          - leg: tls13
+            modules: activemq-unit-tests
+            tests: "NIOSSLTransportBrokerTest,AutoNIOSslTransportBrokerTest,SslTransportBrokerTest,AutoSslTransportBrokerTest"
+    steps:
+      - uses: actions/checkout@v4
+
+      # 8u112's 2016 cacerts no longer validates Maven Central: export the
+      # runner's preinstalled modern JDK trust store as JKS (readable by 8u112)
+      # before setup-java changes JAVA_HOME.
+      - name: Export current CA trust store
+        run: |
+          MODERN="${JAVA_HOME_17_X64:-${JAVA_HOME_21_X64:-${JAVA_HOME_11_X64:-$JAVA_HOME}}}"
+          echo "using trust store of $MODERN"
+          "$MODERN/bin/keytool" -importkeystore -noprompt \
+            -srckeystore "$MODERN/lib/security/cacerts" -srcstorepass changeit \
+            -destkeystore /tmp/cacerts -deststoretype JKS -deststorepass changeit
+
+      # tls13 leg only: a TLSv1.3-capable runtime for the surefire fork. It is
+      # installed before 8u112 so 8u112 stays JAVA_HOME for Maven and javac;
+      # setup-java exports this one's home as JAVA_HOME_11_X64.
+      - uses: actions/setup-java@v4
+        if: matrix.leg == 'tls13'
+        with:
+          distribution: zulu
+          java-version: "11"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "8.0.112"
+          cache: maven
+
+      - name: Refresh JDK 8u112 cacerts
+        run: |
+          cp /tmp/cacerts "$JAVA_HOME/jre/lib/security/cacerts"
+          java -version
+
+      - name: Cache Maven ${{ env.MAVEN_VERSION }}
+        id: mvn-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/seal-tools/apache-maven-${{ env.MAVEN_VERSION }}
+          key: maven-dist-${{ env.MAVEN_VERSION }}
+
+      - name: Install Maven ${{ env.MAVEN_VERSION }}
+        if: steps.mvn-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/seal-tools
+          curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" | tar -xz -C ~/seal-tools
+
+      - name: Put Maven on PATH
+        run: echo "$HOME/seal-tools/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Build and test (${{ matrix.leg }})
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+          LEG_TESTS: ${{ matrix.tests }}
+        run: |
+          if [ "${{ matrix.leg }}" = "tls13" ]; then
+            # BouncyCastlePosition=100: BrokerService otherwise registers the test
+            # classpath's old bcprov-jdk15 at JCE position 2, whose PSSSigner throws
+            # an NPE signing JDK 11's TLSv1.3 RSASSA-PSS CertificateVerify. Appending
+            # BC last keeps the JDK's own RSASSA-PSS (surefire forwards -D to the fork).
+            mvn $MVN_FLAGS clean install -pl ${{ matrix.modules }} -am -DskipTests
+            "$JAVA_HOME_11_X64/bin/java" -version
+            mvn $MVN_FLAGS test -pl ${{ matrix.modules }} -Djvm="$JAVA_HOME_11_X64/bin/java" \
+              -Dorg.apache.activemq.broker.BouncyCastlePosition=100 "-Dtest=$LEG_TESTS"
+            exit 0
+          fi
+          if [ -n "$TEST_FILTER" ]; then
+            SEL="-Dtest=$TEST_FILTER"
+          elif [ -n "$LEG_TESTS" ]; then
+            SEL="-Dtest=$LEG_TESTS"
+          else
+            SEL=""
+          fi
+          mvn $MVN_FLAGS clean package -pl ${{ matrix.modules }} -am $SEL
+
+      - name: Test summary
+        if: always()
+        run: python3 .github/workflows/seal-test-summary.py .
+
+      - name: Upload activemq-broker jars
+        if: matrix.leg == 'broker'
+        uses: actions/upload-artifact@v4
+        with:
+          name: activemq-broker-jars
+          path: |
+            activemq-broker/target/activemq-broker-5.14.3.jar
+            activemq-broker/target/activemq-broker-5.14.3-tests.jar
+          if-no-files-found: error
