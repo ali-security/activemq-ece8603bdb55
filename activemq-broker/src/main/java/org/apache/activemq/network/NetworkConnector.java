@@ -37,6 +37,7 @@ import org.apache.activemq.broker.jmx.NetworkBridgeViewMBean;
 import org.apache.activemq.command.ActiveMQDestination;
 import org.apache.activemq.command.ConsumerId;
 import org.apache.activemq.transport.Transport;
+import org.apache.activemq.transport.TransportUriValidator;
 import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.util.ServiceStopper;
 import org.apache.activemq.util.ServiceSupport;
@@ -140,6 +141,7 @@ public abstract class NetworkConnector extends NetworkBridgeConfiguration implem
     }
 
     protected Transport createLocalTransport() throws Exception {
+        TransportUriValidator.validateTransportUri(localURI);
         return TransportFactory.connect(localURI);
     }
 

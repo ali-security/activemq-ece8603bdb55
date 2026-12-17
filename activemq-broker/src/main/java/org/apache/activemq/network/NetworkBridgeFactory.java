@@ -20,6 +20,7 @@ import java.net.URI;
 import java.util.HashMap;
 import org.apache.activemq.broker.Broker;
 import org.apache.activemq.transport.Transport;
+import org.apache.activemq.transport.TransportUriValidator;
 import org.apache.activemq.transport.TransportFactory;
 import org.apache.activemq.util.URISupport;
 
@@ -64,6 +65,7 @@ public final class NetworkBridgeFactory {
         map.put("async", "true");
         map.put("create", "false"); // we don't want a vm connect during shutdown to trigger a broker create
         uri = URISupport.createURIWithQuery(uri, URISupport.createQueryString(map));
+        TransportUriValidator.validateTransportUri(uri);
         return TransportFactory.connect(uri);
     }
 }
